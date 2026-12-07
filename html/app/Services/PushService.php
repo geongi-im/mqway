@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Models\Member;
 use App\Models\PushLog;
+use App\Models\PushLogRecipient;
 use App\Models\PushToken;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -27,6 +29,7 @@ use Illuminate\Support\Facades\Log;
  * 1. prepareBroadcast() / prepareForUsers(): 입력을 정리하고 발송 이력을 만든 뒤 대상 수를 센다.
  * 2. 호출한 쪽에 먼저 응답한다.
  * 3. deliver(): 대상 기기마다 FCM 요청을 보내고 결과를 이력에 남긴다. (큐가 없어서 응답 뒤에 같은 프로세스에서 보낸다)
+ *    회원별 결과(받음 / 실패 / 빠짐)는 mq_push_log_recipients 에 남긴다.
  */
 class PushService
 {
@@ -280,6 +283,8 @@ class PushService
         // 받을 사람이 없으면 보낼 것도 없다. 처리 끝난 것으로 기록한다.
         if ($targetCount === 0) {
             $log->update(['mq_status' => PushLog::STATUS_SENT, 'mq_send_date' => Carbon::now()]);
+            // 회원 지정 / 규칙 발송이면 대상 회원이 왜 빠졌는지 남긴다.
+            $this->recordRecipients($log, []);
             return ['result' => 'no_target', 'log' => $log, 'target_count' => 0];
         }
 
@@ -319,6 +324,8 @@ class PushService
         $success = 0;
         $failure = 0;
         $firstError = null;
+        // 회원별 결과. member_idx => {member_idx, user_id, name, devices, success, failure, reason}
+        $recipients = [];
         $title = $log->mq_title;
         $body = $log->mq_body;
         $link = $log->mq_link;
@@ -336,10 +343,28 @@ class PushService
             }
 
             $this->targetQuery($memberIdxs)
-                ->select('mq_push_tokens.idx', 'mq_push_tokens.mq_token', 'mq_push_tokens.mq_token_hash', 'mq_member.mq_user_name')
-                ->chunkById(self::CHUNK_SIZE, function ($tokens) use ($title, $body, $link, &$success, &$failure, &$firstError) {
+                ->select(
+                    'mq_push_tokens.idx', 'mq_push_tokens.mq_token', 'mq_push_tokens.mq_token_hash', 'mq_push_tokens.member_idx',
+                    'mq_member.mq_user_id', 'mq_member.mq_user_name'
+                )
+                ->chunkById(self::CHUNK_SIZE, function ($tokens) use ($title, $body, $link, &$success, &$failure, &$firstError, &$recipients) {
                     $messages = [];
+                    $owners = [];
                     foreach ($tokens as $token) {
+                        $memberIdx = (int) $token->member_idx;
+                        $owners[$token->mq_token_hash] = $memberIdx;
+                        if (!isset($recipients[$memberIdx])) {
+                            $recipients[$memberIdx] = [
+                                'member_idx' => $memberIdx,
+                                'user_id'    => $token->mq_user_id,
+                                'name'       => $token->mq_user_name,
+                                'devices'    => 0,
+                                'success'    => 0,
+                                'failure'    => 0,
+                                'reason'     => null,
+                            ];
+                        }
+                        $recipients[$memberIdx]['devices']++;
                         $messages[$token->mq_token_hash] = $this->buildMessage(
                             $token->mq_token,
                             $this->fillName($title, $token->mq_user_name),
@@ -350,15 +375,26 @@ class PushService
 
                     $invalid = [];
                     foreach ($this->fcm->sendEach($messages) as $hash => $result) {
+                        $owner = isset($owners[$hash]) ? $owners[$hash] : null;
                         if ($result['success']) {
                             $success++;
+                            if ($owner !== null) {
+                                $recipients[$owner]['success']++;
+                            }
                             continue;
                         }
                         $failure++;
-                        if ($this->fcm->isInvalidToken($result)) {
+                        $invalidToken = $this->fcm->isInvalidToken($result);
+                        if ($invalidToken) {
                             $invalid[] = $hash;
                         } elseif ($firstError === null) {
                             $firstError = $result['error'];
+                        }
+                        if ($owner !== null) {
+                            $recipients[$owner]['failure']++;
+                            if ($recipients[$owner]['reason'] === null) {
+                                $recipients[$owner]['reason'] = $invalidToken ? '만료된 기기' : (string) $result['error'];
+                            }
                         }
                     }
 
@@ -369,6 +405,8 @@ class PushService
             $firstError = $e->getMessage();
         }
 
+        $this->recordRecipients($log, $recipients);
+
         $log->update([
             'mq_status'        => $success > 0 ? PushLog::STATUS_SENT : PushLog::STATUS_FAILED,
             'mq_success_count' => $success,
@@ -376,6 +414,128 @@ class PushService
             'mq_error'         => $firstError !== null ? mb_substr($firstError, 0, 1000, 'UTF-8') : null,
             'mq_send_date'     => Carbon::now(),
         ]);
+    }
+
+    /**
+     * 회원별 발송 결과를 mq_push_log_recipients 에 남긴다. 같은 이력에 이전 결과가 있으면 지우고 새로 쓴다.
+     *
+     * 회원 지정 / 규칙 발송이면 요청한 아이디 중 보내지 않은 회원도 빠진 이유와 함께 남긴다.
+     * 여기서 오류가 나도 발송 결과(mq_push_logs)는 남아야 하므로 예외를 밖으로 던지지 않는다.
+     *
+     * @param  PushLog $log
+     * @param  array   $delivered deliver() 가 모은 회원별 결과 (member_idx => [...])
+     * @return void
+     */
+    protected function recordRecipients(PushLog $log, array $delivered)
+    {
+        try {
+            $rows = [];
+            $deliveredIds = [];
+
+            foreach ($delivered as $r) {
+                $deliveredIds[mb_strtolower($r['user_id'], 'UTF-8')] = true;
+                $rows[] = [
+                    'log_idx'          => $log->idx,
+                    'member_idx'       => $r['member_idx'],
+                    'mq_user_id'       => $r['user_id'],
+                    'mq_user_name'     => $r['name'],
+                    'mq_result'        => $r['success'] > 0 ? PushLogRecipient::RESULT_SENT : PushLogRecipient::RESULT_FAILED,
+                    'mq_device_count'  => $r['devices'],
+                    'mq_success_count' => $r['success'],
+                    'mq_failure_count' => $r['failure'],
+                    'mq_reason'        => $r['success'] > 0 ? null : mb_substr($r['reason'] !== null ? $r['reason'] : '응답 없음', 0, 255, 'UTF-8'),
+                ];
+            }
+
+            if (in_array($log->mq_target, [self::TARGET_USERS, self::TARGET_RULE], true)) {
+                foreach ($this->skippedRecipients($log->targetUserIds(), $deliveredIds) as $r) {
+                    $rows[] = [
+                        'log_idx'          => $log->idx,
+                        'member_idx'       => $r['member_idx'],
+                        'mq_user_id'       => $r['mq_user_id'],
+                        'mq_user_name'     => $r['mq_user_name'],
+                        'mq_result'        => PushLogRecipient::RESULT_SKIPPED,
+                        'mq_device_count'  => 0,
+                        'mq_success_count' => 0,
+                        'mq_failure_count' => 0,
+                        'mq_reason'        => $r['mq_reason'],
+                    ];
+                }
+            }
+
+            DB::transaction(function () use ($log, $rows) {
+                PushLogRecipient::where('log_idx', $log->idx)->delete();
+                foreach (array_chunk($rows, self::CHUNK_SIZE) as $chunk) {
+                    PushLogRecipient::insert($chunk);
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::error('앱 푸시 회원별 결과 저장 중 오류', ['log_idx' => $log->idx, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * 요청한 아이디 중 보내지 않은 회원과 그 이유.
+     *
+     * @param  array $userIds      요청한 아이디 목록
+     * @param  array $deliveredIds 보낸 회원 아이디 (소문자 => true)
+     * @return array [{member_idx, mq_user_id, mq_user_name, mq_reason}]
+     */
+    protected function skippedRecipients(array $userIds, array $deliveredIds)
+    {
+        // 아이디 비교는 DB 정렬 규칙(대소문자 무시)에 맞춰 소문자로 한다.
+        $missing = [];
+        foreach ($userIds as $userId) {
+            $key = mb_strtolower((string) $userId, 'UTF-8');
+            if (!isset($deliveredIds[$key]) && !isset($missing[$key])) {
+                $missing[$key] = (string) $userId;
+            }
+        }
+        if (!$missing) {
+            return [];
+        }
+
+        $devices = DB::table('mq_push_tokens')
+            ->selectRaw('member_idx, COUNT(*) AS cnt')
+            ->where('mq_status', PushToken::STATUS_ACTIVE)
+            ->groupBy('member_idx');
+
+        $members = [];
+        foreach (array_chunk(array_values($missing), self::CHUNK_SIZE) as $chunk) {
+            $rows = DB::table('mq_member as m')
+                ->leftJoinSub($devices, 'd', 'd.member_idx', '=', 'm.idx')
+                ->whereIn('m.mq_user_id', $chunk)
+                ->select('m.idx', 'm.mq_user_id', 'm.mq_user_name', 'm.mq_status', 'm.mq_marketing_agree', DB::raw('COALESCE(d.cnt, 0) AS devices'))
+                ->get();
+            foreach ($rows as $m) {
+                $members[mb_strtolower($m->mq_user_id, 'UTF-8')] = $m;
+            }
+        }
+
+        $out = [];
+        foreach ($missing as $key => $userId) {
+            $m = isset($members[$key]) ? $members[$key] : null;
+
+            if ($m === null) {
+                $reason = '없는 아이디';
+            } elseif ((int) $m->mq_status !== 1) {
+                $reason = (int) $m->mq_status === 2 ? '해지 회원' : '비활성 회원';
+            } elseif (!(int) $m->mq_marketing_agree) {
+                $reason = '마케팅 수신 미동의';
+            } else {
+                // 지금은 기기가 있어도 발송 시점에 없었으면 여기로 온다.
+                $reason = '알림 켠 기기 없음';
+            }
+
+            $out[] = [
+                'member_idx'   => $m ? (int) $m->idx : null,
+                'mq_user_id'   => $m ? $m->mq_user_id : mb_substr($userId, 0, 255, 'UTF-8'),
+                'mq_user_name' => $m ? $m->mq_user_name : null,
+                'mq_reason'    => $reason,
+            ];
+        }
+
+        return $out;
     }
 
     /**

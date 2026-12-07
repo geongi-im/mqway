@@ -407,6 +407,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'admin'])->group(fun
 
     Route::get('/push', [AdminPushRuleController::class, 'index'])->name('push.index');
     Route::get('/push/logs', [AdminPushRuleController::class, 'logs'])->name('push.logs');
+    Route::get('/push/logs/{idx}', [AdminPushRuleController::class, 'logShow'])->name('push.logs.show')->where('idx', '[0-9]+');
     Route::get('/push/audience', [AdminPushRuleController::class, 'audience'])->name('push.audience');
     Route::get('/push/send', [AdminPushSendController::class, 'create'])->name('push.send.create');
     Route::post('/push/send', [AdminPushSendController::class, 'send'])->name('push.send');

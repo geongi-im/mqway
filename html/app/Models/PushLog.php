@@ -51,4 +51,24 @@ class PushLog extends Model
     {
         return $this->belongsTo(PushRule::class, 'mq_rule_idx', 'idx');
     }
+
+    /**
+     * 회원별 발송 결과. (2026-12-07 이전 발송은 비어 있다)
+     */
+    public function recipients()
+    {
+        return $this->hasMany(PushLogRecipient::class, 'log_idx', 'idx');
+    }
+
+    /**
+     * 회원 지정 / 자동 규칙 발송에서 요청한 아이디 목록. 전체 발송이면 빈 배열.
+     *
+     * @return string[]
+     */
+    public function targetUserIds()
+    {
+        $ids = json_decode((string) $this->mq_target_users, true);
+
+        return is_array($ids) ? array_values($ids) : [];
+    }
 }

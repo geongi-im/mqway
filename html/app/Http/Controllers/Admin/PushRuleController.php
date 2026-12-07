@@ -3,23 +3,36 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Member;
 use App\Models\PushLog;
+use App\Models\PushLogRecipient;
 use App\Models\PushRule;
 use App\Services\PushRuleService;
 use App\Services\PushService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 
 /**
- * 관리자 페이지 앱 푸시관리. 자동 발송 규칙 목록 / 편집과 발송 이력.
+ * 관리자 페이지 앱 푸시관리. 자동 발송 규칙 목록 / 편집과 발송 이력 (목록 / 상세).
  *
  * 실제 발송은 스케줄러(php artisan push:run-rules)가 한다. 이 화면은 규칙을 저장만 한다.
  */
 class PushRuleController extends Controller
 {
     const LOGS_PER_PAGE = 30;
+
+    /** 발송 이력 상세의 회원 목록 한 쪽 수 */
+    const RECIPIENTS_PER_PAGE = 50;
+
+    /** 발송 이력 상세의 회원별 결과 이름 */
+    const RECIPIENT_RESULT_LABELS = [
+        PushLogRecipient::RESULT_SENT    => '받음',
+        PushLogRecipient::RESULT_FAILED  => '실패',
+        PushLogRecipient::RESULT_SKIPPED => '빠짐',
+    ];
 
     /** 규칙 편집 화면에 보여줄 예상 대상자 수 */
     const AUDIENCE_PREVIEW_LIMIT = 100;
@@ -56,6 +69,99 @@ class PushRuleController extends Controller
         $logs = PushLog::with('rule')->orderByDesc('idx')->paginate(self::LOGS_PER_PAGE);
 
         return view('admin.push.logs', compact('logs'));
+    }
+
+    /**
+     * 발송 이력 상세. 알림 내용과 회원별 결과(받음 / 실패 / 빠짐)를 보여준다.
+     *
+     * 회원별 결과를 남기기 전(mq_push_log_recipients 가 없던 때)의 발송은 요청한 아이디 목록만 보여준다.
+     */
+    public function logShow(Request $request, $idx)
+    {
+        $log = PushLog::with('rule')->findOrFail((int) $idx);
+
+        $result = (string) $request->query('result', '');
+        if (!isset(self::RECIPIENT_RESULT_LABELS[$result])) {
+            $result = '';
+        }
+        $q = trim((string) $request->query('q', ''));
+        $like = $q !== '' ? '%' . addcslashes($q, '%_\\') . '%' : null;
+
+        $counts = PushLogRecipient::where('log_idx', $log->idx)
+            ->selectRaw('mq_result, COUNT(*) AS cnt')
+            ->groupBy('mq_result')
+            ->pluck('cnt', 'mq_result')
+            ->map(function ($n) { return (int) $n; })
+            ->all();
+        $recorded = array_sum($counts) > 0;
+
+        if ($recorded) {
+            $query = PushLogRecipient::where('log_idx', $log->idx);
+            if ($result !== '') {
+                $query->where('mq_result', $result);
+            }
+            if ($like !== null) {
+                $query->where(function ($w) use ($like) {
+                    $w->where('mq_user_id', 'like', $like)->orWhere('mq_user_name', 'like', $like);
+                });
+            }
+            $recipients = $query->orderBy('idx')->paginate(self::RECIPIENTS_PER_PAGE)->appends($request->query());
+        } else {
+            $recipients = $this->requestedRecipients($log, $q, $request);
+        }
+
+        return view('admin.push.log_show', [
+            'log'          => $log,
+            'recorded'     => $recorded,
+            'recipients'   => $recipients,
+            'counts'       => $counts,
+            'resultLabels' => self::RECIPIENT_RESULT_LABELS,
+            'filters'      => compact('result', 'q'),
+        ]);
+    }
+
+    /**
+     * 회원별 결과가 없는 이전 발송: 이력에 남은 요청 아이디 목록을 지금의 회원 정보와 붙여 보여준다.
+     *
+     * @return LengthAwarePaginator|null 전체 발송이라 아이디 목록이 없으면 null
+     */
+    protected function requestedRecipients(PushLog $log, $q, Request $request)
+    {
+        $userIds = $log->targetUserIds();
+        if (!$userIds) {
+            return null;
+        }
+
+        $members = [];
+        foreach (array_chunk($userIds, 500) as $chunk) {
+            foreach (Member::whereIn('mq_user_id', $chunk)->get(['idx', 'mq_user_id', 'mq_user_name']) as $m) {
+                $members[mb_strtolower($m->mq_user_id, 'UTF-8')] = $m;
+            }
+        }
+
+        $rows = [];
+        foreach ($userIds as $userId) {
+            $m = $members[mb_strtolower((string) $userId, 'UTF-8')] ?? null;
+            $row = (object) [
+                'mq_user_id'   => $m ? $m->mq_user_id : (string) $userId,
+                'mq_user_name' => $m ? $m->mq_user_name : null,
+                'exists'       => $m !== null,
+            ];
+            if ($q !== '' && mb_stripos($row->mq_user_id . ' ' . $row->mq_user_name, $q, 0, 'UTF-8') === false) {
+                continue;
+            }
+            $rows[] = $row;
+        }
+
+        $page = LengthAwarePaginator::resolveCurrentPage();
+
+        return (new LengthAwarePaginator(
+            array_slice($rows, ($page - 1) * self::RECIPIENTS_PER_PAGE, self::RECIPIENTS_PER_PAGE),
+            count($rows),
+            self::RECIPIENTS_PER_PAGE,
+            $page,
+            ['path' => $request->url()]
+        ))->appends($request->query());
     }
 
     /**
