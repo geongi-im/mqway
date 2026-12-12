@@ -38,6 +38,12 @@ class PushRule extends Model
      */
     const SEND_WINDOW_MINUTES = 30;
 
+    /**
+     * "지금 보내기" 를 쓸 수 있는 마지막 시각(이 시각 전까지). 시작은 SEND_TIME_MIN.
+     * 규칙은 마케팅 수신 동의 회원 전체에게 나가는 광고성 발송이라 야간 제한을 그대로 둔다.
+     */
+    const SEND_NOW_END = '21:00';
+
     /** 대상 조건 설명. {N} 은 mq_target_days 로 바뀐다. */
     const TARGET_LABELS = [
         self::TARGET_NO_SCRAP => '최근 {N}일 동안 뉴스 스크랩을 하지 않은 회원',
@@ -105,6 +111,19 @@ class PushRule extends Model
             $time->addMinutes(30);
         }
         return $options;
+    }
+
+    /**
+     * 그 시각에 "지금 보내기" 를 할 수 있는가. (08:00 이상 21:00 미만)
+     *
+     * @param  Carbon $now
+     * @return bool
+     */
+    public static function canSendNowAt(Carbon $now)
+    {
+        $time = $now->format('H:i');
+
+        return $time >= self::SEND_TIME_MIN && $time < self::SEND_NOW_END;
     }
 
     /**

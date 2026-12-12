@@ -56,7 +56,7 @@
                 <th class="text-right">현재 대상</th>
                 <th class="text-left pl-6">마지막 발송</th>
                 <th class="text-left">다음 발송</th>
-                <th class="w-20"></th>
+                <th class="w-44"></th>
             </tr>
         </thead>
         <tbody class="divide-y divide-gray-100">
@@ -94,8 +94,20 @@
                     <td class="text-[12px] font-outfit whitespace-nowrap {{ $rule->next_run ? 'text-ink' : 'text-gray-300' }}">
                         {{ $rule->next_run ? $rule->next_run->format('Y-m-d H:i') : '꺼짐' }}
                     </td>
-                    <td class="pr-4 text-right">
-                        <button type="button" data-rule-edit="{{ $rule->idx }}" class="text-[12px] border border-gray-200 rounded-md px-2.5 py-1 hover:bg-gray-50">편집</button>
+                    <td class="pr-4 text-right whitespace-nowrap">
+                        @php
+                            $sendNowConfirm = '"' . $rule->mq_name . '" 규칙을 지금 바로 보낼까요?' . PHP_EOL
+                                . '지금 기준 대상 회원 ' . number_format($rule->audience) . '명에게 나갑니다. 정해진 발송 일정은 그대로입니다.';
+                        @endphp
+                        <form method="POST" action="{{ route('admin.push.rules.send_now', $rule->idx) }}" class="inline"
+                              data-confirm="{{ $sendNowConfirm }}" onsubmit="return confirm(this.dataset.confirm)">
+                            @csrf
+                            <input type="hidden" name="send_key" value="{{ $sendKey }}">
+                            <button type="submit" {{ $canSendNow ? '' : 'disabled' }}
+                                    title="{{ $canSendNow ? '일정과 관계없이 지금 한 번 보냅니다' : $sendNowWindow . ' 사이에만 보낼 수 있습니다' }}"
+                                    class="text-[12px] border border-point text-point rounded-md px-2.5 py-1 hover:bg-point hover:text-white disabled:border-gray-200 disabled:text-gray-300 disabled:hover:bg-transparent disabled:cursor-not-allowed">지금 보내기</button>
+                        </form>
+                        <button type="button" data-rule-edit="{{ $rule->idx }}" class="text-[12px] border border-gray-200 rounded-md px-2.5 py-1 hover:bg-gray-50 ml-1">편집</button>
                     </td>
                 </tr>
             @empty
@@ -105,7 +117,7 @@
     </table>
     <div class="px-5 py-3 text-[12px] text-gray-400 border-t border-gray-100 flex items-center gap-2">
         <svg class="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4 5.5v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10v-6z"/><path d="m8.8 12 2.2 2.2 4.4-4.4"/></svg>
-        마케팅 수신에 동의하고 알림을 켠 활성 회원에게만 보냅니다. 21:00-08:00 에는 발송 시각을 고를 수 없습니다.
+        마케팅 수신에 동의하고 알림을 켠 활성 회원에게만 보냅니다. 21:00-08:00 에는 발송 시각을 고를 수 없고 지금 보내기도 쓸 수 없습니다.
     </div>
 </div>
 

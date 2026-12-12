@@ -415,5 +415,6 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'admin'])->group(fun
     Route::post('/push/rules', [AdminPushRuleController::class, 'store'])->name('push.rules.store');
     Route::put('/push/rules/{idx}', [AdminPushRuleController::class, 'update'])->name('push.rules.update')->where('idx', '[0-9]+');
     Route::put('/push/rules/{idx}/status', [AdminPushRuleController::class, 'updateStatus'])->name('push.rules.status')->where('idx', '[0-9]+');
+    Route::post('/push/rules/{idx}/send-now', [AdminPushRuleController::class, 'sendNow'])->name('push.rules.send_now')->where('idx', '[0-9]+');
     Route::delete('/push/rules/{idx}', [AdminPushRuleController::class, 'destroy'])->name('push.rules.destroy')->where('idx', '[0-9]+');
 });

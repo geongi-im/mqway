@@ -13,12 +13,15 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
  * 관리자 페이지 앱 푸시관리. 자동 발송 규칙 목록 / 편집과 발송 이력 (목록 / 상세).
  *
- * 실제 발송은 스케줄러(php artisan push:run-rules)가 한다. 이 화면은 규칙을 저장만 한다.
+ * 정해진 발송은 스케줄러(php artisan push:run-rules)가 한다. 이 화면은 규칙을 저장하고,
+ * "지금 보내기" 로 일정과 관계없이 한 번 바로 보낼 수 있다.
  */
 class PushRuleController extends Controller
 {
@@ -56,11 +59,15 @@ class PushRuleController extends Controller
         }
 
         return view('admin.push.rules', [
-            'rules'       => $rules,
-            'targets'     => PushRule::TARGET_LABELS,
-            'weekdays'    => PushRule::WEEKDAY_LABELS,
-            'sendTimes'   => PushRule::sendTimeOptions(),
-            'placeholder' => PushService::NAME_PLACEHOLDER,
+            'rules'         => $rules,
+            'targets'       => PushRule::TARGET_LABELS,
+            'weekdays'      => PushRule::WEEKDAY_LABELS,
+            'sendTimes'     => PushRule::sendTimeOptions(),
+            'placeholder'   => PushService::NAME_PLACEHOLDER,
+            // "지금 보내기" 를 같은 화면에서 두 번 눌러도 한 번만 나가도록 화면마다 새 키를 준다.
+            'sendKey'       => Str::random(32),
+            'canSendNow'    => PushRule::canSendNowAt($now),
+            'sendNowWindow' => PushRule::SEND_TIME_MIN . '-' . PushRule::SEND_NOW_END,
         ]);
     }
 
@@ -213,6 +220,52 @@ class PushRuleController extends Controller
         return redirect()->route('admin.push.index')->with(
             'admin_message',
             '규칙 "' . $rule->mq_name . '" 을 ' . ($rule->isOn() ? '켰습니다.' : '껐습니다.')
+        );
+    }
+
+    /**
+     * 규칙을 지금 바로 한 번 보낸다. 발송 일정은 그대로 둔다.
+     */
+    public function sendNow(Request $request, $idx)
+    {
+        $rule = PushRule::findOrFail((int) $idx);
+        $data = $request->validate(['send_key' => 'required|string|size:32']);
+
+        if (!PushRule::canSendNowAt(Carbon::now())) {
+            return redirect()->route('admin.push.index')->with(
+                'admin_error',
+                '지금 보내기는 ' . PushRule::SEND_TIME_MIN . '-' . PushRule::SEND_NOW_END . ' 사이에만 쓸 수 있습니다.'
+            );
+        }
+
+        $prepared = $this->rules->sendNow($rule, $data['send_key']);
+
+        switch ($prepared['result']) {
+            case 'not_configured':
+                return redirect()->route('admin.push.index')->with('admin_error', 'FCM 서비스 계정 키가 설정되지 않아 보낼 수 없습니다.');
+            case 'duplicate':
+                return redirect()->route('admin.push.logs')->with('admin_message', '이미 보낸 요청입니다. 발송 이력을 확인해주세요.');
+            case 'no_target':
+                return redirect()->route('admin.push.logs')->with('admin_error', '규칙 "' . $rule->mq_name . '" 의 대상 중 알림을 받을 기기가 없어 보내지 않았습니다.');
+        }
+
+        // 큐가 없으므로 화면을 먼저 돌려주고 같은 프로세스에서 이어서 보낸다. (회원 지정 발송과 같은 방식)
+        $log = $prepared['log'];
+        app()->terminating(function () use ($log) {
+            app(PushService::class)->deliver($log);
+        });
+
+        Log::info('[admin] 자동 규칙 지금 보내기', [
+            'admin'    => Auth::user()->mq_user_id,
+            'rule_idx' => $rule->idx,
+            'log_idx'  => $log->idx,
+            'members'  => $prepared['members'],
+        ]);
+
+        return redirect()->route('admin.push.logs')->with(
+            'admin_message',
+            '규칙 "' . $rule->mq_name . '" 을 회원 ' . number_format($prepared['members']) . '명(기기 '
+                . number_format($prepared['target_count']) . '대)에게 발송을 시작했습니다.'
         );
     }
 

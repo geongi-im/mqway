@@ -162,6 +162,42 @@ class PushRuleService
     }
 
     /**
+     * 관리자 화면의 "지금 보내기". 발송 일정과 관계없이 지금 조건에 맞는 회원에게 이 규칙의 알림을 보낼 준비를 한다.
+     * 실제 발송은 부른 쪽이 deliver() 로 한다. (화면을 먼저 돌려주려고)
+     *
+     * 규칙이 꺼져 있어도 보낼 수 있다. 정해진 발송 일정은 바뀌지 않는다.
+     * 다만 지금이 발송 시각부터 SEND_WINDOW_MINUTES 안이고 그 회차가 아직 안 나갔다면, 그 회차는 이걸로 나간 것으로 친다.
+     * (같은 알림이 몇 분 사이에 두 번 가지 않게)
+     *
+     * @param  PushRule    $rule
+     * @param  string      $sendKey 화면마다 새로 만든 키. 같은 화면에서 두 번 눌러도 한 번만 나간다.
+     * @param  Carbon|null $now
+     * @return array {result: accepted|no_target|duplicate|not_configured, log: PushLog|null, target_count: int, members: int}
+     */
+    public function sendNow(PushRule $rule, $sendKey, Carbon $now = null)
+    {
+        $now = $now ?: Carbon::now();
+        $userIds = $this->audienceUserIds($rule, $now);
+
+        $prepared = $this->push->prepareForRule(
+            $rule->idx,
+            $userIds,
+            $rule->mq_title,
+            $rule->mq_body,
+            $this->push->normalizeLink($rule->mq_link) ?: $this->push->normalizeLink('/'),
+            'rule-now:' . $rule->idx . ':' . $sendKey
+        );
+
+        if ($prepared['log'] !== null) {
+            $rule->mq_last_run_date = $now;
+            $rule->mq_last_log_idx = $prepared['log']->idx;
+            $rule->save();
+        }
+
+        return $prepared + ['members' => count($userIds)];
+    }
+
+    /**
      * 규칙 한 회차를 보낸다.
      *
      * @param  PushRule $rule
