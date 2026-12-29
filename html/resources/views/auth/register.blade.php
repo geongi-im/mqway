@@ -10,6 +10,10 @@
 
         <!-- 회원가입 폼 -->
         <div class="bg-white rounded-lg shadow-sm p-6 mb-8">
+            @include('auth._clip_notice', [
+                'title' => 'MQ Clip 이용을 위한 회원가입입니다',
+                'message' => '가입하면 MQ Clip과 MQWAY를 같은 계정으로 쓸 수 있어요. 가입을 마치면 MQ Clip으로 돌아갑니다.',
+            ])
             <form method="POST" action="{{ route('register') }}" class="space-y-6">
                 @csrf
 

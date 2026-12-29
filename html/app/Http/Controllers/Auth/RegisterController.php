@@ -140,6 +140,20 @@ class RegisterController extends Controller
     }
 
     /**
+     * 가입을 마친 뒤. MQ Clip 에서 온 사람은 Clip 으로 돌려보내고, 아니면 지금처럼 첫 화면으로 간다.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @param  mixed  $user
+     * @return mixed
+     */
+    protected function registered(Request $request, $user)
+    {
+        if (ClipSsoController::isPending()) {
+            return redirect()->intended($this->redirectPath());
+        }
+    }
+
+    /**
      * 아이디 중복 체크
      *
      * @param  \Illuminate\Http\Request  $request

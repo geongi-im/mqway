@@ -14,6 +14,7 @@ use App\Http\Controllers\DataInsertController;
 use App\Http\Controllers\RealityCheckController;
 use App\Http\Controllers\RoadmapController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\ClipSsoController;
 use App\Http\Controllers\CashflowChatController;
 use App\Http\Controllers\MqtestController;
 use App\Http\Controllers\Api\ServerCheckController;
@@ -93,6 +94,9 @@ Route::get('/auth/kakao/callback', [LoginController::class, 'handleKakaoCallback
 // Naver 로그인
 Route::get('/auth/naver', [LoginController::class, 'redirectToNaver'])->name('login.naver');
 Route::get('/auth/naver/callback', [LoginController::class, 'handleNaverCallback']);
+
+// MQ Clip 로그인 연결 (로그인 확인은 컨트롤러가 한다)
+Route::get('/sso/clip', [ClipSsoController::class, 'redirect'])->name('sso.clip');
 
 // 회원정보 찾기
 Route::get('/findinfo', [FindInfoController::class, 'showFindInfoForm'])->name('findinfo')->middleware('guest');

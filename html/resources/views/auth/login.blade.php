@@ -5,6 +5,11 @@
     <div class="bg-white rounded-lg shadow-lg p-8 w-full max-w-md">
         <h2 class="text-3xl font-bold text-dark text-center mb-8">로그인</h2>
 
+        @include('auth._clip_notice', [
+            'title' => 'MQ Clip에 로그인합니다',
+            'message' => 'MQ Clip은 MQWAY 계정으로 이용해요. 로그인하거나 새로 가입하면 MQ Clip으로 돌아갑니다.',
+        ])
+
         <!-- 일반 로그인 폼 -->
         <form method="POST" action="{{ route('login') }}" class="space-y-6">
             @csrf

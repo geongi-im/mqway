@@ -96,4 +96,18 @@ return [
         'push_api_key' => env('PUSH_API_KEY'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | MQ Clip 로그인 연결 (SSO)
+    |--------------------------------------------------------------------------
+    |
+    | MQ Clip(mq-clip) 이 MQWAY 회원으로 로그인할 때 쓴다. 둘 중 하나라도 비면 /sso/clip 은 404 다.
+    | secret 은 Clip 의 MQWAY_SSO_SECRET 과 같은 값이어야 한다. (32자 이상)
+    |
+    */
+    'clip' => [
+        'callback_url' => env('CLIP_SSO_CALLBACK_URL'),
+        'secret' => env('CLIP_SSO_SECRET'),
+    ],
+
 ];

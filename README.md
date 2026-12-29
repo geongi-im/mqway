@@ -162,6 +162,11 @@ GOOGLE_REDIRECT_URI=${APP_URL}/auth/google/callback
 GEMINI_API_KEY=your_gemini_api_key
 # 뉴스 스크랩 AI 분석 모델. 구조화 출력과 url_context 도구를 지원하는 모델이어야 함
 GEMINI_API_MODEL=gemini-3.7-flash
+
+# MQ Clip 로그인 연결 (SSO). 둘 중 하나라도 비면 /sso/clip 은 404
+CLIP_SSO_CALLBACK_URL=https://<Clip 주소>/api/auth/sso/callback
+# Clip .env 의 MQWAY_SSO_SECRET 과 같은 값 (32자 이상)
+CLIP_SSO_SECRET=your_shared_secret
 ```
 
 `GEMINI_API_KEY`가 비어 있으면 뉴스 스크랩의 [AI분석] 버튼만 동작하지 않고,
