@@ -7,6 +7,9 @@ services:
     volumes:
       - ./html:/var/www/html:cached
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    # MQ Clip 으로 넘길 때 쓴다(nginx.conf). 리눅스 Docker 는 이 이름을 스스로 만들지 않는다.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - php
 
